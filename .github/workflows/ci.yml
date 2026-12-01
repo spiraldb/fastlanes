@@ -158,8 +158,7 @@ jobs:
       - name: Run benchmarks
         uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5
         env:
-          # CodSpeed 6 runs each benchmark in its own process by default. Keep all benchmarks in one
-          # process, as the other spiraldb and vortex-data repos do.
+          # Run all benchmarks in one process, as before CodSpeed 6.
           CODSPEED_PROCESS_ISOLATION: "false"
         with:
           run: cargo codspeed run
