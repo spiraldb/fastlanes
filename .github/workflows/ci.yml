@@ -141,9 +141,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
 
       - name: Install Codspeed
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
-        with:
-          tool: cargo-codspeed@6.1.0
+        uses: ./.github/actions/setup-codspeed
 
       - name: Wait for libc debug symbols
         run: |
@@ -159,6 +157,10 @@ jobs:
 
       - name: Run benchmarks
         uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5
+        env:
+          # CodSpeed 6 runs each benchmark in its own process by default. Keep all benchmarks in one
+          # process, as the other spiraldb and vortex-data repos do.
+          CODSPEED_PROCESS_ISOLATION: "false"
         with:
           run: cargo codspeed run
           token: ${{ secrets.CODSPEED_TOKEN }}
