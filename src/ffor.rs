@@ -1,4 +1,5 @@
 use crate::{BitPacking, FastLanes, pack, supported_bit_width, unpack, width_dispatch};
+use core::mem::MaybeUninit;
 use pastey::paste;
 
 pub trait FoR: BitPacking {
@@ -12,6 +13,13 @@ pub trait FoR: BitPacking {
         input: &[Self; B],
         reference: Self,
         output: &mut [Self; 1024],
+    );
+
+    /// Fused unpack and wrapping add a `FoR` reference value, initializing every slot in `output`.
+    fn unfor_pack_uninit<const W: usize, const B: usize>(
+        input: &[Self; B],
+        reference: Self,
+        output: &mut [MaybeUninit<Self>; 1024],
     );
 
     /// Fused unpack and wrapping add a `FoR` reference value.
@@ -30,6 +38,23 @@ pub trait FoR: BitPacking {
         input: &[Self],
         reference: Self,
         output: &mut [Self],
+    );
+
+    /// Fused unpack and wrapping add at a runtime bit width, initializing every slot in `output`.
+    ///
+    /// # Safety
+    ///
+    /// The input must contain exactly `1024 * width / Self::T` elements and the output must
+    /// contain exactly 1024 slots.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` exceeds the bit width of `Self`.
+    unsafe fn unchecked_unfor_pack_uninit(
+        width: usize,
+        input: &[Self],
+        reference: Self,
+        output: &mut [MaybeUninit<Self>],
     );
 }
 
@@ -65,7 +90,7 @@ macro_rules! impl_for {
         unsafe fn [<unfor_pack_ $T>]<const W: usize, const B: usize>(
             input: &[$T],
             reference: $T,
-            output: &mut [$T],
+            output: &mut [MaybeUninit<$T>],
         ) {
             const {
                 assert!(supported_bit_width(W, 8 * core::mem::size_of::<$T>()));
@@ -73,11 +98,11 @@ macro_rules! impl_for {
             }
             // SAFETY: guaranteed by the caller.
             let input: &[$T; B] = unsafe { crate::as_array_unchecked(input) };
-            let output: &mut [$T; 1024] = unsafe { crate::as_array_mut_unchecked(output) };
+            let output: &mut [MaybeUninit<$T>; 1024] = unsafe { crate::as_array_mut_unchecked(output) };
 
             for lane in 0..<$T>::LANES {
                 unpack!($T, W, input, lane, |$idx, $elem| {
-                    output[$idx] = $elem.wrapping_add(reference)
+                    output[$idx].write($elem.wrapping_add(reference))
                 });
             }
         }
@@ -85,7 +110,7 @@ macro_rules! impl_for {
         width_dispatch!(
             $T,
             [<unfor_pack_width_ $T>],
-            [<unfor_pack_ $T>](input: &[$T], reference: $T, output: &mut [$T])
+            [<unfor_pack_ $T>](input: &[$T], reference: $T, output: &mut [MaybeUninit<$T>])
         );
 
         impl FoR for $T {
@@ -99,17 +124,41 @@ macro_rules! impl_for {
                 unsafe { [<for_pack_ $T>]::<W, B>(input, reference, output) }
             }
 
-            #[inline(never)]
+            #[inline]
             fn unfor_pack<const W: usize, const B: usize>(
                 input: &[Self; B],
                 reference: Self,
                 output: &mut [Self; 1024],
             ) {
+                // SAFETY: MaybeUninit has the same layout and the kernel only writes valid integers.
+                let output = unsafe { &mut *output.as_mut_ptr().cast::<[MaybeUninit<Self>; 1024]>() };
+                Self::unfor_pack_uninit::<W, B>(input, reference, output);
+            }
+
+            #[inline(never)]
+            fn unfor_pack_uninit<const W: usize, const B: usize>(
+                input: &[Self; B],
+                reference: Self,
+                output: &mut [MaybeUninit<Self>; 1024],
+            ) {
                 // SAFETY: the lengths are those of the arrays.
                 unsafe { [<unfor_pack_ $T>]::<W, B>(input, reference, output) }
             }
 
+            #[inline]
             unsafe fn unchecked_unfor_pack(width: usize, input: &[Self], reference: Self, output: &mut [Self]) {
+                // SAFETY: MaybeUninit has the same layout and the kernel only writes valid integers.
+                let output = unsafe { core::slice::from_raw_parts_mut(output.as_mut_ptr().cast(), output.len()) };
+                // SAFETY: forwarded to the caller.
+                unsafe { Self::unchecked_unfor_pack_uninit(width, input, reference, output) }
+            }
+
+            unsafe fn unchecked_unfor_pack_uninit(
+                width: usize,
+                input: &[Self],
+                reference: Self,
+                output: &mut [MaybeUninit<Self>],
+            ) {
                 let packed_len = 128 * width / size_of::<Self>();
                 debug_assert_eq!(input.len(), packed_len, "Input buffer must be of size 1024 * W / T");
                 debug_assert_eq!(output.len(), 1024, "Output buffer must be of size 1024");
@@ -304,4 +353,23 @@ mod test {
     ffor_property_tests!(u16);
     ffor_property_tests!(u32);
     ffor_property_tests!(u64);
+
+    #[test]
+    fn unfor_pack_into_spare_capacity() {
+        const W: usize = 12;
+        const B: usize = 1024 * W / u16::T;
+
+        let reference = 100u16;
+        let values = core::array::from_fn::<u16, 1024, _>(|i| (i % (1 << W)) as u16 + reference);
+        let mut packed = [0u16; B];
+        FoR::for_pack::<W, B>(&values, reference, &mut packed);
+
+        let mut output = alloc::vec::Vec::<u16>::with_capacity(1024);
+        // SAFETY: `packed` has `B` elements and `spare_capacity_mut()` has 1024 slots.
+        unsafe {
+            u16::unchecked_unfor_pack_uninit(W, &packed, reference, output.spare_capacity_mut());
+            output.set_len(1024);
+        }
+        assert_eq!(output.as_slice(), &values);
+    }
 }

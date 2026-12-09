@@ -40,7 +40,7 @@ use super::u8_lane_start;
 pub(super) unsafe fn decode<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_vals: &[V],
     rle_idxs: &[I; 1024],
-    output: &mut [V; 1024],
+    output: &mut [core::mem::MaybeUninit<V>; 1024],
 ) -> bool {
     let vals = rle_vals.as_ptr().cast::<u8>();
     let len = rle_vals.len();
@@ -81,7 +81,7 @@ pub(super) unsafe fn decode_delta<V: Copy>(
     rle_vals: &[V],
     bases: &[u8; U8_LANES],
     deltas: Option<&[u8; U8_LANES]>,
-    output: &mut [V; 1024],
+    output: &mut [core::mem::MaybeUninit<V>; 1024],
 ) -> bool {
     let vals = rle_vals.as_ptr().cast::<u8>();
     let len = rle_vals.len();
