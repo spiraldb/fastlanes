@@ -9,11 +9,16 @@ pub trait FoR: BitPacking {
         output: &mut [Self; B],
     );
 
+    #[inline]
     fn unfor_pack<const W: usize, const B: usize>(
         input: &[Self; B],
         reference: Self,
         output: &mut [Self; 1024],
-    );
+    ) {
+        // SAFETY: `unfor_pack_uninit` only writes valid `Self` values.
+        let output = unsafe { crate::as_uninit_array_mut(output) };
+        Self::unfor_pack_uninit::<W, B>(input, reference, output);
+    }
 
     /// Fused unpack and wrapping add a `FoR` reference value, initializing every slot in `output`.
     fn unfor_pack_uninit<const W: usize, const B: usize>(
@@ -33,12 +38,18 @@ pub trait FoR: BitPacking {
     ///
     /// # Panics
     /// Panics if `width` is greater than the bit-width of `Self`.
+    #[inline]
     unsafe fn unchecked_unfor_pack(
         width: usize,
         input: &[Self],
         reference: Self,
         output: &mut [Self],
-    );
+    ) {
+        // SAFETY: `unchecked_unfor_pack_uninit` only writes valid `Self` values.
+        let output = unsafe { crate::as_uninit_slice_mut(output) };
+        // SAFETY: forwarded to the caller.
+        unsafe { Self::unchecked_unfor_pack_uninit(width, input, reference, output) }
+    }
 
     /// Fused unpack and wrapping add at a runtime bit width, initializing every slot in `output`.
     ///
@@ -124,17 +135,6 @@ macro_rules! impl_for {
                 unsafe { [<for_pack_ $T>]::<W, B>(input, reference, output) }
             }
 
-            #[inline]
-            fn unfor_pack<const W: usize, const B: usize>(
-                input: &[Self; B],
-                reference: Self,
-                output: &mut [Self; 1024],
-            ) {
-                // SAFETY: MaybeUninit has the same layout and the kernel only writes valid integers.
-                let output = unsafe { &mut *output.as_mut_ptr().cast::<[MaybeUninit<Self>; 1024]>() };
-                Self::unfor_pack_uninit::<W, B>(input, reference, output);
-            }
-
             #[inline(never)]
             fn unfor_pack_uninit<const W: usize, const B: usize>(
                 input: &[Self; B],
@@ -143,14 +143,6 @@ macro_rules! impl_for {
             ) {
                 // SAFETY: the lengths are those of the arrays.
                 unsafe { [<unfor_pack_ $T>]::<W, B>(input, reference, output) }
-            }
-
-            #[inline]
-            unsafe fn unchecked_unfor_pack(width: usize, input: &[Self], reference: Self, output: &mut [Self]) {
-                // SAFETY: MaybeUninit has the same layout and the kernel only writes valid integers.
-                let output = unsafe { core::slice::from_raw_parts_mut(output.as_mut_ptr().cast(), output.len()) };
-                // SAFETY: forwarded to the caller.
-                unsafe { Self::unchecked_unfor_pack_uninit(width, input, reference, output) }
             }
 
             unsafe fn unchecked_unfor_pack_uninit(

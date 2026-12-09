@@ -3,7 +3,7 @@
 use crate::{
     BitPacking, FL_ORDER, FastLanes, iterate, supported_bit_width, unpack, width_dispatch,
 };
-use core::mem::size_of;
+use core::mem::{MaybeUninit, size_of};
 use pastey::paste;
 
 // The per-type bodies of `Delta::undelta_pack_single`: one small copy for every width by default,
@@ -43,17 +43,22 @@ pub fn delta_index<T: FastLanes>(lane: usize, row: usize) -> usize {
 }
 
 pub trait Delta: BitPacking {
+    #[inline]
     fn delta<const LANES: usize>(
         input: &[Self; 1024],
         base: &[Self; LANES],
         output: &mut [Self; 1024],
-    );
+    ) {
+        // SAFETY: `delta_uninit` only writes valid `Self` values.
+        let output = unsafe { crate::as_uninit_array_mut(output) };
+        Self::delta_uninit::<LANES>(input, base, output);
+    }
 
     /// Computes `FastLanes` deltas, initializing every slot in `output`.
     fn delta_uninit<const LANES: usize>(
         input: &[Self; 1024],
         base: &[Self; LANES],
-        output: &mut [core::mem::MaybeUninit<Self>; 1024],
+        output: &mut [MaybeUninit<Self>; 1024],
     );
 
     fn undelta<const LANES: usize>(
@@ -161,23 +166,11 @@ impl_undelta_pack!(u64);
 macro_rules! impl_delta {
     ($T:ty) => {
         impl Delta for $T {
-            #[inline]
-            fn delta<const LANES: usize>(
-                input: &[Self; 1024],
-                base: &[Self; LANES],
-                output: &mut [Self; 1024],
-            ) {
-                // SAFETY: MaybeUninit has the same layout and the kernel only writes valid integers.
-                let output =
-                    unsafe { &mut *output.as_mut_ptr().cast::<[core::mem::MaybeUninit<Self>; 1024]>() };
-                Self::delta_uninit::<LANES>(input, base, output);
-            }
-
             #[inline(never)]
             fn delta_uninit<const LANES: usize>(
                 input: &[Self; 1024],
                 base: &[Self; LANES],
-                output: &mut [core::mem::MaybeUninit<Self>; 1024],
+                output: &mut [MaybeUninit<Self>; 1024],
             ) {
                 const {
                     assert!(LANES == Self::LANES);
@@ -526,8 +519,9 @@ mod test {
         let mut expected = [0u32; 1024];
         Delta::delta::<32>(&input, &base, &mut expected);
 
-        let mut uninit = [core::mem::MaybeUninit::<u32>::uninit(); 1024];
+        let mut uninit = [MaybeUninit::<u32>::uninit(); 1024];
         Delta::delta_uninit::<32>(&input, &base, &mut uninit);
+
         // SAFETY: `delta_uninit` initializes all 1024 slots.
         let actual = uninit.map(|v| unsafe { v.assume_init() });
         assert_eq!(actual, expected);

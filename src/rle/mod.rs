@@ -32,6 +32,8 @@ mod avx512;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
+use core::mem::MaybeUninit;
+
 use crate::FL_ORDER;
 #[cfg(target_arch = "x86_64")]
 use crate::transpose::{avx512_is_slower, has_avx2, has_avx512};
@@ -85,11 +87,19 @@ pub trait RLE: Sized {
     ///
     /// Implementations perform unchecked buffer accesses that rely on these bounds; they are
     /// checked only with `debug_assert` (i.e., not checked on release builds).
+    #[inline]
     unsafe fn encode_unchecked(
         input: &[Self; 1024],
         rle_vals: &mut [Self; 1024],
         rle_idxs: &mut [u16; 1024],
-    ) -> usize;
+    ) -> usize {
+        // SAFETY: `encode_uninit` only writes valid `Self` and `u16` values.
+        let rle_vals = unsafe { crate::as_uninit_array_mut(rle_vals) };
+        let rle_idxs = unsafe { crate::as_uninit_array_mut(rle_idxs) };
+
+        // SAFETY: forwarded to the caller.
+        unsafe { Self::encode_uninit(input, rle_vals, rle_idxs) }
+    }
 
     /// Encodes 1024 elements into uninitialized output buffers.
     ///
@@ -101,8 +111,8 @@ pub trait RLE: Sized {
     /// All three arguments must be valid for 1024 elements, as their types already guarantee.
     unsafe fn encode_uninit(
         input: &[Self; 1024],
-        rle_vals: &mut [core::mem::MaybeUninit<Self>; 1024],
-        rle_idxs: &mut [core::mem::MaybeUninit<u16>; 1024],
+        rle_vals: &mut [MaybeUninit<Self>; 1024],
+        rle_idxs: &mut [MaybeUninit<u16>; 1024],
     ) -> usize;
 
     /// Decode RLE-encoded data back to original values
@@ -115,12 +125,20 @@ pub trait RLE: Sized {
     ///   `rle_vals.len()`.
     ///
     /// This is checked only with `debug_assert` (i.e., not checked on release builds).
+    #[inline]
     unsafe fn decode_unchecked<I>(
         rle_vals: &[Self],
         rle_idxs: &[I; 1024],
         output: &mut [Self; 1024],
     ) where
-        I: Copy + Into<usize> + 'static;
+        I: Copy + Into<usize> + 'static,
+    {
+        // SAFETY: `decode_uninit` only writes valid `Self` values.
+        let output = unsafe { crate::as_uninit_array_mut(output) };
+
+        // SAFETY: the caller bounds every index by `rle_vals.len()`.
+        unsafe { Self::decode_uninit(rle_vals, rle_idxs, output) }
+    }
 
     /// Decode RLE-encoded data into an uninitialized output buffer, initializing all 1024 slots.
     ///
@@ -131,7 +149,7 @@ pub trait RLE: Sized {
     unsafe fn decode_uninit<I>(
         rle_vals: &[Self],
         rle_idxs: &[I; 1024],
-        output: &mut [core::mem::MaybeUninit<Self>; 1024],
+        output: &mut [MaybeUninit<Self>; 1024],
     ) where
         I: Copy + Into<usize> + 'static;
 
@@ -157,12 +175,9 @@ pub trait RLE: Sized {
     ) where
         Self: Copy,
     {
-        // SAFETY: MaybeUninit has the same layout and `decode_delta_uninit` writes valid `Self`.
-        let output = unsafe {
-            &mut *output
-                .as_mut_ptr()
-                .cast::<[core::mem::MaybeUninit<Self>; 1024]>()
-        };
+        // SAFETY: `decode_delta_uninit` only writes valid `Self` values.
+        let output = unsafe { crate::as_uninit_array_mut(output) };
+
         // SAFETY: the caller bounds every lane's last index by `rle_vals.len()`.
         unsafe { Self::decode_delta_uninit(rle_vals, bases, deltas, output) }
     }
@@ -179,7 +194,7 @@ pub trait RLE: Sized {
         rle_vals: &[Self],
         bases: &[u8; 128],
         deltas: Option<&[u8; 128]>,
-        output: &mut [core::mem::MaybeUninit<Self>; 1024],
+        output: &mut [MaybeUninit<Self>; 1024],
     ) where
         Self: Copy,
     {
@@ -189,32 +204,11 @@ pub trait RLE: Sized {
 }
 
 impl<T: PartialEq + Copy> RLE for T {
-    #[inline]
-    unsafe fn encode_unchecked(
-        input: &[Self; 1024],
-        rle_vals: &mut [Self; 1024],
-        rle_idxs: &mut [u16; 1024],
-    ) -> usize {
-        // SAFETY: MaybeUninit has the same layout and `encode_uninit` only writes valid values.
-        let rle_vals = unsafe {
-            &mut *rle_vals
-                .as_mut_ptr()
-                .cast::<[core::mem::MaybeUninit<Self>; 1024]>()
-        };
-        let rle_idxs = unsafe {
-            &mut *rle_idxs
-                .as_mut_ptr()
-                .cast::<[core::mem::MaybeUninit<u16>; 1024]>()
-        };
-        // SAFETY: forwarded to the caller.
-        unsafe { Self::encode_uninit(input, rle_vals, rle_idxs) }
-    }
-
     #[inline(never)]
     unsafe fn encode_uninit(
         input: &[Self; 1024],
-        rle_vals: &mut [core::mem::MaybeUninit<Self>; 1024],
-        rle_idxs: &mut [core::mem::MaybeUninit<u16>; 1024],
+        rle_vals: &mut [MaybeUninit<Self>; 1024],
+        rle_idxs: &mut [MaybeUninit<u16>; 1024],
     ) -> usize {
         let mut pos_val = 0u16;
         let mut rle_val_idx = 0usize;
@@ -241,29 +235,11 @@ impl<T: PartialEq + Copy> RLE for T {
         rle_val_idx
     }
 
-    #[inline]
-    unsafe fn decode_unchecked<I>(
-        rle_vals: &[Self],
-        rle_idxs: &[I; 1024],
-        output: &mut [Self; 1024],
-    ) where
-        I: Copy + Into<usize> + 'static,
-    {
-        // SAFETY: MaybeUninit has the same layout and `decode_uninit` writes valid `Self`.
-        let output = unsafe {
-            &mut *output
-                .as_mut_ptr()
-                .cast::<[core::mem::MaybeUninit<Self>; 1024]>()
-        };
-        // SAFETY: the caller bounds every index by `rle_vals.len()`.
-        unsafe { Self::decode_uninit(rle_vals, rle_idxs, output) }
-    }
-
     #[inline(never)]
     unsafe fn decode_uninit<I>(
         rle_vals: &[Self],
         rle_idxs: &[I; 1024],
-        output: &mut [core::mem::MaybeUninit<Self>; 1024],
+        output: &mut [MaybeUninit<Self>; 1024],
     ) where
         I: Copy + Into<usize> + 'static,
     {
@@ -281,35 +257,34 @@ impl<T: PartialEq + Copy> RLE for T {
 unsafe fn decode<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_vals: &[V],
     rle_idxs: &[I; 1024],
-    output: &mut [core::mem::MaybeUninit<V>; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) {
     // SAFETY: each kernel runs only where its features are detected, and the caller bounds
     // every index by `rle_vals.len()`.
     unsafe {
-        #[cfg(target_arch = "x86_64")]
-        {
-            if has_avx512() && !avx512_is_slower(size_of::<V>()) {
-                if !avx512::decode(rle_vals, rle_idxs, output) {
-                    decode_scalar_uninit(rle_vals, rle_idxs, output);
+        let handled = {
+            #[cfg(target_arch = "x86_64")]
+            {
+                if has_avx512() && !avx512_is_slower(size_of::<V>()) {
+                    avx512::decode(rle_vals, rle_idxs, output)
+                } else if has_avx2() {
+                    x86::decode(rle_vals, rle_idxs, output)
+                } else {
+                    false
                 }
-                return;
             }
-            if has_avx2() {
-                if !x86::decode(rle_vals, rle_idxs, output) {
-                    decode_scalar_uninit(rle_vals, rle_idxs, output);
-                }
-                return;
+            #[cfg(target_arch = "aarch64")]
+            {
+                aarch64::decode(rle_vals, rle_idxs, output)
             }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            {
+                false
+            }
+        };
+        if !handled {
+            decode_scalar(rle_vals, rle_idxs, output);
         }
-        #[cfg(target_arch = "aarch64")]
-        {
-            if !aarch64::decode(rle_vals, rle_idxs, output) {
-                decode_scalar_uninit(rle_vals, rle_idxs, output);
-            }
-            return;
-        }
-        #[allow(unreachable_code, reason = "aarch64 always returns above")]
-        decode_scalar_uninit(rle_vals, rle_idxs, output);
     }
 }
 
@@ -323,7 +298,7 @@ unsafe fn decode_delta<V: Copy>(
     rle_vals: &[V],
     bases: &[u8; U8_LANES],
     deltas: Option<&[u8; U8_LANES]>,
-    output: &mut [core::mem::MaybeUninit<V>; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) {
     debug_assert!((0..U8_LANES).all(|lane| {
         usize::from(bases[lane]) + deltas.map_or(0, |d| d[lane].count_ones() as usize)
@@ -332,30 +307,29 @@ unsafe fn decode_delta<V: Copy>(
     // SAFETY: each kernel runs only where its features are detected, and the caller bounds
     // every lane's last index by `rle_vals.len()`.
     unsafe {
-        #[cfg(target_arch = "x86_64")]
-        {
-            if has_avx512() && !avx512_is_slower(size_of::<V>()) {
-                if !avx512::decode_delta(rle_vals, bases, deltas, output) {
-                    decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
+        let handled = {
+            #[cfg(target_arch = "x86_64")]
+            {
+                if has_avx512() && !avx512_is_slower(size_of::<V>()) {
+                    avx512::decode_delta(rle_vals, bases, deltas, output)
+                } else if has_avx2() {
+                    x86::decode_delta(rle_vals, bases, deltas, output)
+                } else {
+                    false
                 }
-                return;
             }
-            if has_avx2() {
-                if !x86::decode_delta(rle_vals, bases, deltas, output) {
-                    decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
-                }
-                return;
+            #[cfg(target_arch = "aarch64")]
+            {
+                aarch64::decode_delta(rle_vals, bases, deltas, output)
             }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            {
+                false
+            }
+        };
+        if !handled {
+            decode_delta_scalar(rle_vals, bases, deltas, output);
         }
-        #[cfg(target_arch = "aarch64")]
-        {
-            if !aarch64::decode_delta(rle_vals, bases, deltas, output) {
-                decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
-            }
-            return;
-        }
-        #[allow(unreachable_code, reason = "aarch64 always returns above")]
-        decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
     }
 }
 
@@ -372,16 +346,13 @@ pub unsafe fn rle_decode_avx512<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_idxs: &[I; 1024],
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and the kernel writes valid `V` values.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: the kernel only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller guarantees the features and bounds every index.
     unsafe {
         if !avx512::decode(rle_vals, rle_idxs, output) {
-            decode_scalar_uninit(rle_vals, rle_idxs, output);
+            decode_scalar(rle_vals, rle_idxs, output);
         }
     }
 }
@@ -398,16 +369,13 @@ pub unsafe fn rle_decode_avx2<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_idxs: &[I; 1024],
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and the kernel writes valid `V` values.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: the kernel only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller guarantees the features and bounds every index.
     unsafe {
         if !x86::decode(rle_vals, rle_idxs, output) {
-            decode_scalar_uninit(rle_vals, rle_idxs, output);
+            decode_scalar(rle_vals, rle_idxs, output);
         }
     }
 }
@@ -424,16 +392,13 @@ pub unsafe fn rle_decode_neon<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_idxs: &[I; 1024],
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and the kernel writes valid `V` values.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: the kernel only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller bounds every index.
     unsafe {
         if !aarch64::decode(rle_vals, rle_idxs, output) {
-            decode_scalar_uninit(rle_vals, rle_idxs, output);
+            decode_scalar(rle_vals, rle_idxs, output);
         }
     }
 }
@@ -452,16 +417,13 @@ pub unsafe fn rle_decode_delta_avx512<V: Copy>(
     deltas: Option<&[u8; 128]>,
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and the kernel writes valid `V` values.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: the kernel only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller guarantees the features and bounds every lane.
     unsafe {
         if !avx512::decode_delta(rle_vals, bases, deltas, output) {
-            decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
+            decode_delta_scalar(rle_vals, bases, deltas, output);
         }
     }
 }
@@ -479,16 +441,13 @@ pub unsafe fn rle_decode_delta_avx2<V: Copy>(
     deltas: Option<&[u8; 128]>,
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and the kernel writes valid `V` values.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: the kernel only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller guarantees the features and bounds every lane.
     unsafe {
         if !x86::decode_delta(rle_vals, bases, deltas, output) {
-            decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
+            decode_delta_scalar(rle_vals, bases, deltas, output);
         }
     }
 }
@@ -506,16 +465,13 @@ pub unsafe fn rle_decode_delta_neon<V: Copy>(
     deltas: Option<&[u8; 128]>,
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and the kernel writes valid `V` values.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: the kernel only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller bounds every lane.
     unsafe {
         if !aarch64::decode_delta(rle_vals, bases, deltas, output) {
-            decode_delta_scalar_uninit(rle_vals, bases, deltas, output);
+            decode_delta_scalar(rle_vals, bases, deltas, output);
         }
     }
 }
@@ -530,14 +486,11 @@ pub unsafe fn rle_decode_scalar<V: Copy, I: Copy + Into<usize>>(
     rle_idxs: &[I; 1024],
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and `decode_scalar_uninit` writes valid `V`.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: `decode_scalar` only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller bounds every index.
-    unsafe { decode_scalar_uninit(rle_vals, rle_idxs, output) }
+    unsafe { decode_scalar(rle_vals, rle_idxs, output) }
 }
 
 /// Portable [`RLE::decode_uninit`].
@@ -545,10 +498,10 @@ pub unsafe fn rle_decode_scalar<V: Copy, I: Copy + Into<usize>>(
 /// # Safety
 ///
 /// Every index must be less than `rle_vals.len()`.
-unsafe fn decode_scalar_uninit<V: Copy, I: Copy + Into<usize>>(
+unsafe fn decode_scalar<V: Copy, I: Copy + Into<usize>>(
     rle_vals: &[V],
     rle_idxs: &[I; 1024],
-    output: &mut [core::mem::MaybeUninit<V>; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) {
     for i in 0..1024 {
         let rle_idx: usize = unsafe { *rle_idxs.get_unchecked(i) }.into();
@@ -575,14 +528,11 @@ pub unsafe fn rle_decode_delta_scalar<V: Copy>(
     deltas: Option<&[u8; U8_LANES]>,
     output: &mut [V; 1024],
 ) {
-    // SAFETY: MaybeUninit has the same layout and `decode_delta_scalar_uninit` writes valid `V`.
-    let output = unsafe {
-        &mut *output
-            .as_mut_ptr()
-            .cast::<[core::mem::MaybeUninit<V>; 1024]>()
-    };
+    // SAFETY: `decode_delta_scalar` only writes valid `V` values.
+    let output = unsafe { crate::as_uninit_array_mut(output) };
+
     // SAFETY: the caller bounds every lane.
-    unsafe { decode_delta_scalar_uninit(rle_vals, bases, deltas, output) }
+    unsafe { decode_delta_scalar(rle_vals, bases, deltas, output) }
 }
 
 /// Portable [`RLE::decode_delta_uninit`].
@@ -590,11 +540,11 @@ pub unsafe fn rle_decode_delta_scalar<V: Copy>(
 /// # Safety
 ///
 /// Every lane's last index must be less than `rle_vals.len()`.
-unsafe fn decode_delta_scalar_uninit<V: Copy>(
+unsafe fn decode_delta_scalar<V: Copy>(
     rle_vals: &[V],
     bases: &[u8; U8_LANES],
     deltas: Option<&[u8; U8_LANES]>,
-    output: &mut [core::mem::MaybeUninit<V>; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) {
     let out = output.as_mut_ptr();
     // In output order: lane `FL_ORDER[g] * 16 + l` covers the 8 outputs at `l * 64 + g * 8`.
@@ -1006,8 +956,9 @@ mod test {
     #[test]
     fn rle_encode_and_decode_into_uninit() {
         let input = core::array::from_fn::<u32, 1024, _>(|i| (i / 16) as u32);
-        let mut rle_vals = [core::mem::MaybeUninit::<u32>::uninit(); 1024];
-        let mut rle_idxs = [core::mem::MaybeUninit::<u16>::uninit(); 1024];
+        let mut rle_vals = [MaybeUninit::<u32>::uninit(); 1024];
+        let mut rle_idxs = [MaybeUninit::<u16>::uninit(); 1024];
+
         // SAFETY: all buffers have 1024 slots.
         let count = unsafe { u32::encode_uninit(&input, &mut rle_vals, &mut rle_idxs) };
         assert_eq!(count, 64);
@@ -1019,16 +970,18 @@ mod test {
             .collect();
         let idxs = rle_idxs.map(|i| unsafe { i.assume_init() });
 
-        let mut decoded = [core::mem::MaybeUninit::<u32>::uninit(); 1024];
+        let mut decoded = [MaybeUninit::<u32>::uninit(); 1024];
         // SAFETY: every index in `idxs` is `< count == vals.len()`.
         unsafe { u32::decode_uninit(&vals, &idxs, &mut decoded) };
+
         // SAFETY: `decode_uninit` initialized all 1024 slots.
         let actual = decoded.map(|v| unsafe { v.assume_init() });
         assert_eq!(actual, input);
 
         let indices_usize = idxs.map(usize::from);
         let (bases, deltas, all_zero) = delta_encode(&indices_usize);
-        let mut decoded_delta = [core::mem::MaybeUninit::<u32>::uninit(); 1024];
+        let mut decoded_delta = [MaybeUninit::<u32>::uninit(); 1024];
+
         // SAFETY: every lane's indices come from `idxs`, which are `< vals.len()`.
         unsafe {
             u32::decode_delta_uninit(
@@ -1038,6 +991,7 @@ mod test {
                 &mut decoded_delta,
             );
         }
+
         // SAFETY: `decode_delta_uninit` initialized all 1024 slots.
         let actual_delta = decoded_delta.map(|v| unsafe { v.assume_init() });
         assert_eq!(actual_delta, input);

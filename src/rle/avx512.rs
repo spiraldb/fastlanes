@@ -36,6 +36,7 @@ use core::arch::x86_64::_mm512_slli_epi64;
 use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi16;
+use core::mem::MaybeUninit;
 use core::ptr;
 
 use crate::FL_ORDER;
@@ -50,7 +51,7 @@ use crate::FL_ORDER;
 pub(super) unsafe fn decode<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_vals: &[V],
     rle_idxs: &[I; 1024],
-    output: &mut [core::mem::MaybeUninit<V>; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) -> bool {
     let vals = rle_vals.as_ptr().cast::<u8>();
     let len = rle_vals.len();
@@ -216,7 +217,7 @@ pub(super) unsafe fn decode_delta<V: Copy>(
     rle_vals: &[V],
     bases: &[u8; 128],
     deltas: Option<&[u8; 128]>,
-    output: &mut [core::mem::MaybeUninit<V>; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) -> bool {
     let vals = rle_vals.as_ptr().cast::<u8>();
     let len = rle_vals.len();
