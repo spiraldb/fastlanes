@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/spiraldb/fastlanes/compare/v0.8.3...v0.9.0) - 2026-12-10
+
+### Other
+
+- Add MaybeUninit output variants to FoR, Delta, and RLE ([#246](https://github.com/spiraldb/fastlanes/pull/246))
+- Install cargo-codspeed at the version in Cargo.lock ([#243](https://github.com/spiraldb/fastlanes/pull/243))
+- Update cargo non-major dependencies ([#242](https://github.com/spiraldb/fastlanes/pull/242))
+
 ## [0.8.3](https://github.com/spiraldb/fastlanes/compare/v0.8.2...v0.8.3) - 2026-11-27
 
 ### Other
