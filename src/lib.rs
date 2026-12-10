@@ -3,7 +3,7 @@
 extern crate alloc;
 extern crate core;
 
-use core::mem::size_of;
+use core::mem::{MaybeUninit, size_of};
 use num_traits::{PrimInt, Unsigned};
 
 mod bit_transpose;
@@ -83,6 +83,32 @@ pub(crate) unsafe fn as_array_mut_unchecked<T, const N: usize>(slice: &mut [T]) 
     // SAFETY: the caller guarantees `slice` has at least `N` elements, and `[T; N]`
     // has the same alignment as `T`.
     unsafe { &mut *slice.as_mut_ptr().cast::<[T; N]>() }
+}
+
+/// Views an initialized array as uninitialized slots for a kernel that only writes valid `T`
+/// values.
+///
+/// # Safety
+/// The caller must ensure no uninitialized value is written through the returned reference.
+#[inline]
+pub(crate) unsafe fn as_uninit_array_mut<T, const N: usize>(
+    array: &mut [T; N],
+) -> &mut [MaybeUninit<T>; N] {
+    // SAFETY: `MaybeUninit<T>` has the same layout as `T`, and the caller guarantees only valid
+    // `T` values are written.
+    unsafe { &mut *array.as_mut_ptr().cast::<[MaybeUninit<T>; N]>() }
+}
+
+/// Views an initialized slice as uninitialized slots for a kernel that only writes valid `T`
+/// values.
+///
+/// # Safety
+/// The caller must ensure no uninitialized value is written through the returned slice.
+#[inline]
+pub(crate) unsafe fn as_uninit_slice_mut<T>(slice: &mut [T]) -> &mut [MaybeUninit<T>] {
+    // SAFETY: `MaybeUninit<T>` has the same layout as `T`, and the caller guarantees only valid
+    // `T` values are written.
+    unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast(), slice.len()) }
 }
 
 // Macro for repeating a code block bit_size_of::<T> times.

@@ -1,6 +1,7 @@
 //! AVX2 window-permute kernels for RLE decoding.
 
 use core::any::TypeId;
+use core::mem::MaybeUninit;
 
 use core::arch::x86_64::__m128i;
 use core::arch::x86_64::_mm_add_epi8;
@@ -40,7 +41,7 @@ use super::u8_lane_start;
 pub(super) unsafe fn decode<V: Copy, I: Copy + Into<usize> + 'static>(
     rle_vals: &[V],
     rle_idxs: &[I; 1024],
-    output: &mut [V; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) -> bool {
     let vals = rle_vals.as_ptr().cast::<u8>();
     let len = rle_vals.len();
@@ -81,7 +82,7 @@ pub(super) unsafe fn decode_delta<V: Copy>(
     rle_vals: &[V],
     bases: &[u8; U8_LANES],
     deltas: Option<&[u8; U8_LANES]>,
-    output: &mut [V; 1024],
+    output: &mut [MaybeUninit<V>; 1024],
 ) -> bool {
     let vals = rle_vals.as_ptr().cast::<u8>();
     let len = rle_vals.len();

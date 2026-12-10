@@ -3,7 +3,7 @@
 use crate::{
     BitPacking, FL_ORDER, FastLanes, iterate, supported_bit_width, unpack, width_dispatch,
 };
-use core::mem::size_of;
+use core::mem::{MaybeUninit, size_of};
 use pastey::paste;
 
 // The per-type bodies of `Delta::undelta_pack_single`: one small copy for every width by default,
@@ -43,10 +43,22 @@ pub fn delta_index<T: FastLanes>(lane: usize, row: usize) -> usize {
 }
 
 pub trait Delta: BitPacking {
+    #[inline]
     fn delta<const LANES: usize>(
         input: &[Self; 1024],
         base: &[Self; LANES],
         output: &mut [Self; 1024],
+    ) {
+        // SAFETY: `delta_uninit` only writes valid `Self` values.
+        let output = unsafe { crate::as_uninit_array_mut(output) };
+        Self::delta_uninit::<LANES>(input, base, output);
+    }
+
+    /// Computes `FastLanes` deltas, initializing every slot in `output`.
+    fn delta_uninit<const LANES: usize>(
+        input: &[Self; 1024],
+        base: &[Self; LANES],
+        output: &mut [MaybeUninit<Self>; 1024],
     );
 
     fn undelta<const LANES: usize>(
@@ -155,10 +167,10 @@ macro_rules! impl_delta {
     ($T:ty) => {
         impl Delta for $T {
             #[inline(never)]
-            fn delta<const LANES: usize>(
+            fn delta_uninit<const LANES: usize>(
                 input: &[Self; 1024],
                 base: &[Self; LANES],
-                output: &mut [Self; 1024],
+                output: &mut [MaybeUninit<Self>; 1024],
             ) {
                 const {
                     assert!(LANES == Self::LANES);
@@ -168,7 +180,7 @@ macro_rules! impl_delta {
                     let mut prev = base[lane];
                     iterate!($T, lane, |$idx| {
                         let next = input[$idx];
-                        output[$idx] = next.wrapping_sub(prev);
+                        output[$idx].write(next.wrapping_sub(prev));
                         prev = next;
                     });
                 }
@@ -498,4 +510,20 @@ mod test {
     delta_property_tests!(u16, 64);
     delta_property_tests!(u32, 32);
     delta_property_tests!(u64, 16);
+
+    #[test]
+    fn delta_into_uninit() {
+        let input = core::array::from_fn::<u32, 1024, _>(|i| (i * 7) as u32);
+        let base = core::array::from_fn::<u32, 32, _>(|i| input[i]);
+
+        let mut expected = [0u32; 1024];
+        Delta::delta::<32>(&input, &base, &mut expected);
+
+        let mut uninit = [MaybeUninit::<u32>::uninit(); 1024];
+        Delta::delta_uninit::<32>(&input, &base, &mut uninit);
+
+        // SAFETY: `delta_uninit` initializes all 1024 slots.
+        let actual = uninit.map(|v| unsafe { v.assume_init() });
+        assert_eq!(actual, expected);
+    }
 }
