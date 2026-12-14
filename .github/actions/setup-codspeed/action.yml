@@ -30,6 +30,6 @@ runs:
     # cargo-codspeed publishes no prebuilt binaries, so it is always built from source. This
     # action caches the build, keyed by version, architecture and glibc.
     - name: Install cargo-codspeed
-      uses: taiki-e/cache-cargo-install-action@66c9585ef5ca780ee69399975a5e911f47905995  # v3
+      uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389  # v3
       with:
         tool: cargo-codspeed@${{ steps.version.outputs.version }}
