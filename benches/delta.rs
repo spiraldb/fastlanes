@@ -187,3 +187,41 @@ fn undelta_u32_single_wide(bencher: Bencher) {
         u32::undelta_pack_single(W, black_box(&packed), black_box(base[0]), black_box(index))
     });
 }
+
+fn logical_order<T: Delta, const LANES: usize, const FUSED: bool>(bencher: Bencher) {
+    let deltas = [T::one(); 1024];
+    let bases = [T::zero(); LANES];
+    let mut scratch = [T::zero(); 1024];
+    let mut output = [T::zero(); 1024];
+    with_counter!(bencher, size_of::<T>() * 1024).bench_local(|| {
+        let input = black_box(&deltas);
+        let base = black_box(&bases);
+        if FUSED {
+            T::undelta_untranspose(input, base, &mut scratch, &mut output);
+        } else {
+            T::undelta(input, base, &mut scratch);
+            T::untranspose(&scratch, &mut output);
+        }
+        black_box(&output);
+    });
+}
+
+#[divan::bench]
+fn undelta_untranspose_u32(bencher: Bencher) {
+    logical_order::<u32, 32, true>(bencher);
+}
+
+#[divan::bench]
+fn undelta_then_untranspose_u32(bencher: Bencher) {
+    logical_order::<u32, 32, false>(bencher);
+}
+
+#[divan::bench]
+fn undelta_untranspose_u64(bencher: Bencher) {
+    logical_order::<u64, 16, true>(bencher);
+}
+
+#[divan::bench]
+fn undelta_then_untranspose_u64(bencher: Bencher) {
+    logical_order::<u64, 16, false>(bencher);
+}
