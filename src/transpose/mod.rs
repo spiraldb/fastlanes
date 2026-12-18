@@ -56,7 +56,7 @@ fn dispatch<T: FastLanes, const FORWARD: bool>(
 ) {
     #[cfg(target_arch = "x86_64")]
     {
-        if has_avx512() && !avx512_is_slower(size_of::<T>()) {
+        if has_avx512() && !prefer_avx2(size_of::<T>(), !FORWARD) {
             // SAFETY: the CPU supports AVX-512 F, BW and VBMI.
             unsafe { avx512::avx512::<T, FORWARD>(input, output) }
         } else if has_avx2() {
@@ -114,64 +114,83 @@ pub(crate) fn has_avx512() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn avx512_is_slower(size: usize) -> bool {
-    size >= 4 && is_zen4()
+    prefer_avx2(size, false)
 }
 
-/// Give if the CPU is a Zen 4 with AVX-512. Only the `runtime` feature detects the CPU model.
-/// Without it, the dispatch uses AVX-512 whenever the target features enable it.
+/// Granite Rapids benefits from AVX2 for 8- and 64-bit untranspose only.
+/// Leave forward transpose and the RLE kernels on their existing paths.
 #[cfg(target_arch = "x86_64")]
 #[inline]
-fn is_zen4() -> bool {
+fn prefer_avx2(size: usize, untranspose: bool) -> bool {
     #[cfg(feature = "runtime")]
     {
-        zen4::get()
+        cpu::get().prefers_avx2(size, untranspose)
     }
-
     #[cfg(not(feature = "runtime"))]
     {
+        let _ = (size, untranspose);
         false
     }
 }
 
-/// Detection of AMD Zen 4 CPUs.
 #[cfg(all(target_arch = "x86_64", feature = "runtime"))]
-mod zen4 {
+mod cpu {
     use core::arch::x86_64::__cpuid;
     use core::sync::atomic::{AtomicU8, Ordering};
 
-    /// Give if the CPU is a Zen 4 with AVX-512. The first call reads `cpuid`, and the other calls
-    /// read the cached result.
-    #[inline]
-    pub(super) fn get() -> bool {
-        // 0: not detected yet, 1: not Zen 4, 2: Zen 4.
-        static CACHE: AtomicU8 = AtomicU8::new(0);
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
+    pub(super) enum Model {
+        Other = 1,
+        Zen4,
+        GraniteRapids,
+    }
 
-        match CACHE.load(Ordering::Relaxed) {
-            1 => false,
-            2 => true,
-            _ => {
-                let zen4 = detect();
-                CACHE.store(1 + u8::from(zen4), Ordering::Relaxed);
-                zen4
+    impl Model {
+        #[inline]
+        pub(super) fn prefers_avx2(self, size: usize, untranspose: bool) -> bool {
+            match self {
+                Self::Zen4 => size >= 4,
+                Self::GraniteRapids => untranspose && matches!(size, 1 | 8),
+                Self::Other => false,
             }
         }
     }
 
-    /// Read `cpuid`. Call only on a CPU with AVX-512.
-    fn detect() -> bool {
+    /// Cache the model across kernels. Only called on CPUs with AVX-512.
+    #[inline]
+    pub(super) fn get() -> Model {
+        static CACHE: AtomicU8 = AtomicU8::new(0);
+        match CACHE.load(Ordering::Relaxed) {
+            0 => {
+                let model = detect();
+                CACHE.store(model as u8, Ordering::Relaxed);
+                model
+            }
+            v if v == Model::Zen4 as u8 => Model::Zen4,
+            v if v == Model::GraniteRapids as u8 => Model::GraniteRapids,
+            _ => Model::Other,
+        }
+    }
+
+    fn detect() -> Model {
         // `__cpuid` is unsafe on the minimum supported Rust version and safe on newer versions.
         // SAFETY: every x86-64 CPU has `cpuid`, with leaves 0 and 1.
         #[allow(unused_unsafe)]
         let (vendor, signature) = unsafe { (__cpuid(0), __cpuid(1).eax) };
+        let name = [vendor.ebx, vendor.edx, vendor.ecx].map(u32::to_le_bytes);
+        classify(name.as_flattened(), signature)
+    }
 
-        let amd = [vendor.ebx, vendor.edx, vendor.ecx]
-            == [
-                u32::from_le_bytes(*b"Auth"),
-                u32::from_le_bytes(*b"enti"),
-                u32::from_le_bytes(*b"cAMD"),
-            ];
-
-        amd && is_zen4_family(signature)
+    pub(super) fn classify(vendor: &[u8], signature: u32) -> Model {
+        // For family 6, the model is split across bits 19:16 and 7:4.
+        let family = (signature >> 8) & 0xf;
+        let model = ((signature >> 12) & 0xf0) | ((signature >> 4) & 0xf);
+        match vendor {
+            b"AuthenticAMD" if is_zen4_family(signature) => Model::Zen4,
+            b"GenuineIntel" if family == 6 && model == 0xad => Model::GraniteRapids,
+            _ => Model::Other,
+        }
     }
 
     /// Give if the processor signature `eax` of `cpuid` leaf 1 is AMD family 0x19.
@@ -400,10 +419,33 @@ mod tests {
     fn test_zen4_family() {
         // The `cpuid` leaf 1 signatures of a Ryzen 9 7950X (Zen 4), a Ryzen 9 9950X (Zen 5), a
         // Ryzen 9 5950X (Zen 3) and a Xeon Platinum 8488C (Sapphire Rapids).
-        assert!(zen4::is_zen4_family(0x00A6_0F12));
-        assert!(!zen4::is_zen4_family(0x00B4_0F40));
-        assert!(zen4::is_zen4_family(0x00A2_0F10));
-        assert!(!zen4::is_zen4_family(0x0008_06F8));
+        assert!(cpu::is_zen4_family(0x00A6_0F12));
+        assert!(!cpu::is_zen4_family(0x00B4_0F40));
+        assert!(cpu::is_zen4_family(0x00A2_0F10));
+        assert!(!cpu::is_zen4_family(0x0008_06F8));
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "runtime"))]
+    #[test]
+    fn untranspose_preferences() {
+        use cpu::{Model, classify};
+
+        let granite = classify(b"GenuineIntel", 0x000A_06D1);
+        assert!(granite == Model::GraniteRapids);
+        assert!(classify(b"GenuineIntel", 0x000A_06DF) == granite);
+        assert!(classify(b"AuthenticAMD", 0x000A_06D1) == Model::Other);
+        assert!(classify(b"GenuineIntel", 0x000A_0FD1) == Model::Other);
+        assert!(classify(b"GenuineIntel", 0x0008_06F8) == Model::Other);
+        let zen4 = classify(b"AuthenticAMD", 0x00A6_0F12);
+        assert!(zen4 == Model::Zen4);
+        for size in [1, 2, 4, 8] {
+            assert_eq!(granite.prefers_avx2(size, true), matches!(size, 1 | 8));
+            assert!(!granite.prefers_avx2(size, false));
+            for reverse in [false, true] {
+                assert_eq!(zen4.prefers_avx2(size, reverse), size >= 4);
+                assert!(!Model::Other.prefers_avx2(size, reverse));
+            }
+        }
     }
 
     /// CI sets `FASTLANES_EXPECT_AVX512` when it runs the tests on a CPU or emulator with
