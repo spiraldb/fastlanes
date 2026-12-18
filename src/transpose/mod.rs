@@ -1,8 +1,16 @@
 use crate::{FL_ORDER, FastLanes};
+use core::mem::MaybeUninit;
 
 pub trait Transpose: FastLanes {
     fn transpose(input: &[Self; 1024], output: &mut [Self; 1024]);
-    fn untranspose(input: &[Self; 1024], output: &mut [Self; 1024]);
+    #[inline]
+    fn untranspose(input: &[Self; 1024], output: &mut [Self; 1024]) {
+        // SAFETY: untranspose only writes valid integers.
+        Self::untranspose_uninit(input, unsafe { crate::as_uninit_array_mut(output) });
+    }
+
+    /// Restore logical order, initializing every slot in `output`.
+    fn untranspose_uninit(input: &[Self; 1024], output: &mut [MaybeUninit<Self>; 1024]);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -29,11 +37,12 @@ cpufeatures::new!(cpuid_avx512, "avx512f", "avx512bw", "avx512vbmi");
 impl<T: FastLanes> Transpose for T {
     #[inline(never)]
     fn transpose(input: &[Self; 1024], output: &mut [Self; 1024]) {
-        dispatch::<T, true>(input, output);
+        // SAFETY: transpose only writes valid integers.
+        dispatch::<T, true>(input, unsafe { crate::as_uninit_array_mut(output) });
     }
 
     #[inline(never)]
-    fn untranspose(input: &[Self; 1024], output: &mut [Self; 1024]) {
+    fn untranspose_uninit(input: &[Self; 1024], output: &mut [MaybeUninit<Self>; 1024]) {
         dispatch::<T, false>(input, output);
     }
 }
@@ -41,7 +50,10 @@ impl<T: FastLanes> Transpose for T {
 /// Transpose with the fastest variant that the CPU supports, or untranspose if `FORWARD` is
 /// false.
 #[inline]
-fn dispatch<T: FastLanes, const FORWARD: bool>(input: &[T; 1024], output: &mut [T; 1024]) {
+fn dispatch<T: FastLanes, const FORWARD: bool>(
+    input: &[T; 1024],
+    output: &mut [MaybeUninit<T>; 1024],
+) {
     #[cfg(target_arch = "x86_64")]
     {
         if has_avx512() && !avx512_is_slower(size_of::<T>()) {
@@ -64,6 +76,8 @@ fn dispatch<T: FastLanes, const FORWARD: bool>(input: &[T; 1024], output: &mut [
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
+        // SAFETY: initialized integers are valid MaybeUninit values with identical layout.
+        let input = unsafe { &*core::ptr::from_ref(input).cast::<[MaybeUninit<T>; 1024]>() };
         if FORWARD {
             transpose_scalar(input, output);
         } else {

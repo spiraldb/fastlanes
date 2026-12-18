@@ -24,7 +24,7 @@ use core::mem::size_of;
 #[inline]
 pub unsafe fn transpose_neon<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees NEON.
-    unsafe { neon::<T, true>(input, output) }
+    unsafe { neon::<T, true>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// [`Transpose::untranspose`](crate::Transpose::untranspose) with NEON.
@@ -34,7 +34,7 @@ pub unsafe fn transpose_neon<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1
 #[inline]
 pub unsafe fn untranspose_neon<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees NEON.
-    unsafe { neon::<T, false>(input, output) }
+    unsafe { neon::<T, false>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// Transpose with NEON, or untranspose if `FORWARD` is false.
@@ -44,7 +44,7 @@ pub unsafe fn untranspose_neon<T: FastLanes>(input: &[T; 1024], output: &mut [T;
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn neon<T: FastLanes, const FORWARD: bool>(
     input: &[T; 1024],
-    output: &mut [T; 1024],
+    output: &mut [core::mem::MaybeUninit<T>; 1024],
 ) {
     let (input, output) = (input.as_ptr(), output.as_mut_ptr());
 

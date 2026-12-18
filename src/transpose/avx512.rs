@@ -499,7 +499,7 @@ impl<E: Elem, const FORWARD: bool> Kernel<E, FORWARD> {
 #[inline]
 pub unsafe fn transpose_avx512<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees the CPU features.
-    unsafe { avx512::<T, true>(input, output) }
+    unsafe { avx512::<T, true>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// [`Transpose::untranspose`](crate::Transpose::untranspose) with AVX-512.
@@ -509,7 +509,7 @@ pub unsafe fn transpose_avx512<T: FastLanes>(input: &[T; 1024], output: &mut [T;
 #[inline]
 pub unsafe fn untranspose_avx512<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees the CPU features.
-    unsafe { avx512::<T, false>(input, output) }
+    unsafe { avx512::<T, false>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// Transpose with AVX-512, or untranspose if `FORWARD` is false.
@@ -519,7 +519,7 @@ pub unsafe fn untranspose_avx512<T: FastLanes>(input: &[T; 1024], output: &mut [
 #[target_feature(enable = "avx512f", enable = "avx512bw", enable = "avx512vbmi")]
 pub(super) unsafe fn avx512<T: FastLanes, const FORWARD: bool>(
     input: &[T; 1024],
-    output: &mut [T; 1024],
+    output: &mut [core::mem::MaybeUninit<T>; 1024],
 ) {
     let (input, output) = (input.as_ptr(), output.as_mut_ptr());
 
