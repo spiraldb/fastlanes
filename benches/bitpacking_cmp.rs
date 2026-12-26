@@ -7,7 +7,7 @@ fn main() {
 mod bench {
     use divan::Bencher;
     use fastlanes::{
-        BitPacking, BitPackingCompare, FastLanes, FastLanesComparable, transpose_bits,
+        BitPacking, BitPackingCompare, CmpOp, FastLanes, FastLanesComparable, transpose_bits,
     };
     use num_traits::FromPrimitive;
     use std::hint::black_box;
@@ -49,6 +49,41 @@ mod bench {
                     &mut transposed,
                     |a, b| a == b,
                     black_box(value),
+                );
+            }
+            transpose_bits::<T>(black_box(&transposed), &mut logical);
+            black_box(&logical);
+        });
+    }
+
+    /// Representative widths covering `W == 1`, straddling and aligned SWAR (`W = 3, 4`),
+    /// sub-word SIMD (`W = 8, 16`), and the `W > T / 4` fallback (`W = 32`).
+    const CMP_OP_WIDTHS: [usize; 6] = [1, 3, 4, 8, 16, 32];
+
+    /// Precompiled `CmpOp` fused compare + bit-transpose (the entry point Vortex uses).
+    #[divan::bench(types=[u8, u16, u32, u64], args=CMP_OP_WIDTHS, sample_count = 2000)]
+    fn cmp_op_lt<T>(bencher: Bencher, width: usize)
+    where
+        T: BitPacking + BitPackingCompare + FastLanes + FromPrimitive + Copy,
+    {
+        if width >= T::T {
+            return;
+        }
+        let value = T::from_usize(1).expect("");
+        let values = [T::from_usize(2).expect(""); 1024];
+        let mut packed = vec![T::zero(); 128 * width / size_of::<T>()];
+        unsafe { T::unchecked_pack(width, &values, &mut packed) };
+
+        let mut transposed = [0u64; 16];
+        let mut logical = [0u64; 16];
+
+        bencher.bench_local(|| {
+            unsafe {
+                T::unchecked_unpack_cmp_op(
+                    black_box(width),
+                    black_box(&packed),
+                    &mut transposed,
+                    black_box(CmpOp::Lt(value)),
                 );
             }
             transpose_bits::<T>(black_box(&transposed), &mut logical);
