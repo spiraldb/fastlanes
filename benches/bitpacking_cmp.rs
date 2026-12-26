@@ -56,8 +56,12 @@ mod bench {
         });
     }
 
+    /// Representative widths covering `W == 1`, straddling and aligned SWAR (`W = 3, 4`),
+    /// sub-word SIMD (`W = 8, 16`), and the `W > T / 4` fallback (`W = 32`).
+    const CMP_OP_WIDTHS: [usize; 6] = [1, 3, 4, 8, 16, 32];
+
     /// Precompiled `CmpOp` fused compare + bit-transpose (the entry point Vortex uses).
-    #[divan::bench(types=[u8, u16, u32, u64], args=ALL_WIDTHS, sample_count = 2000)]
+    #[divan::bench(types=[u8, u16, u32, u64], args=CMP_OP_WIDTHS, sample_count = 2000)]
     fn cmp_op_lt<T>(bencher: Bencher, width: usize)
     where
         T: BitPacking + BitPackingCompare + FastLanes + FromPrimitive + Copy,
