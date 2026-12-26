@@ -11,6 +11,9 @@ use pastey::paste;
 #[cfg_attr(feature = "unroll", path = "single_unrolled.rs")]
 mod single;
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+
 /// The lane and row of position `index` in a delta-encoded vector of `T`.
 ///
 /// Delta encodes each lane against its own base, row by row, so the element at `index` of
@@ -66,6 +69,38 @@ pub trait Delta: BitPacking {
         base: &[Self; LANES],
         output: &mut [Self; 1024],
     );
+
+    /// Undo the deltas and restore logical order, equivalent to [`Self::undelta`]
+    /// followed by [`crate::Transpose::untranspose`]. Reuse `scratch` across blocks.
+    /// The fused NEON kernel for `u32` and `u64` does not touch `scratch`.
+    #[inline]
+    fn undelta_untranspose<const LANES: usize>(
+        input: &[Self; 1024],
+        base: &[Self; LANES],
+        scratch: &mut [Self; 1024],
+        output: &mut [Self; 1024],
+    ) {
+        // SAFETY: the decoder only writes valid integers.
+        let output = unsafe { crate::as_uninit_array_mut(output) };
+        Self::undelta_untranspose_uninit(input, base, scratch, output);
+    }
+
+    /// Like [`Self::undelta_untranspose`], initializing every slot in `output`.
+    #[inline]
+    fn undelta_untranspose_uninit<const LANES: usize>(
+        input: &[Self; 1024],
+        base: &[Self; LANES],
+        scratch: &mut [Self; 1024],
+        output: &mut [MaybeUninit<Self>; 1024],
+    ) {
+        #[cfg(target_arch = "aarch64")]
+        if matches!(size_of::<Self>(), 4 | 8) {
+            // SAFETY: NEON is available on AArch64, as in the transpose kernels.
+            return unsafe { aarch64::undelta_untranspose(input, base, output) };
+        }
+        Self::undelta(input, base, scratch);
+        crate::Transpose::untranspose_uninit(scratch, output);
+    }
 
     fn undelta_pack<const LANES: usize, const W: usize, const B: usize>(
         input: &[Self; B],
@@ -367,6 +402,12 @@ mod test {
         T::undelta::<LANES>(&deltas, &base, &mut output);
 
         assert_eq!(output, input);
+
+        let mut expected = [T::zero(); 1024];
+        crate::untranspose_scalar(&input, &mut expected);
+        let mut scratch = [T::max_value(); 1024];
+        T::undelta_untranspose(&deltas, &base, &mut scratch, &mut output);
+        assert_eq!(output, expected);
     }
 
     fn assert_undelta_pack_matches_unfused<T, const LANES: usize>(tc: &TestCase)
@@ -510,6 +551,27 @@ mod test {
     delta_property_tests!(u16, 64);
     delta_property_tests!(u32, 32);
     delta_property_tests!(u64, 16);
+
+    #[test]
+    fn undelta_into_uninit_wraps() {
+        fn check<T: Delta + Debug, const LANES: usize>() {
+            let base = [T::one(); LANES];
+            let input = [T::max_value(); 1024];
+            let mut scratch = [T::zero(); 1024];
+            let mut expected = [T::zero(); 1024];
+            T::undelta(&input, &base, &mut scratch);
+            crate::untranspose_scalar(&scratch, &mut expected);
+
+            let mut out = [MaybeUninit::uninit(); 1024];
+            T::undelta_untranspose_uninit(&input, &base, &mut scratch, &mut out);
+            // SAFETY: the decoder initializes every output slot.
+            assert_eq!(out.map(|v| unsafe { v.assume_init() }), expected);
+        }
+        check::<u8, 128>();
+        check::<u16, 64>();
+        check::<u32, 32>();
+        check::<u64, 16>();
+    }
 
     #[test]
     fn delta_into_uninit() {

@@ -30,7 +30,7 @@ use core::mem::size_of;
 #[inline]
 pub unsafe fn transpose_sse2<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees SSE2.
-    unsafe { sse2::<T, true>(input, output) }
+    unsafe { sse2::<T, true>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// [`Transpose::untranspose`](crate::Transpose::untranspose) with SSE2.
@@ -40,7 +40,7 @@ pub unsafe fn transpose_sse2<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1
 #[inline]
 pub unsafe fn untranspose_sse2<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees SSE2.
-    unsafe { sse2::<T, false>(input, output) }
+    unsafe { sse2::<T, false>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// [`Transpose::transpose`](crate::Transpose::transpose) with AVX2.
@@ -50,7 +50,7 @@ pub unsafe fn untranspose_sse2<T: FastLanes>(input: &[T; 1024], output: &mut [T;
 #[inline]
 pub unsafe fn transpose_avx2<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees AVX2.
-    unsafe { avx2::<T, true>(input, output) }
+    unsafe { avx2::<T, true>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// [`Transpose::untranspose`](crate::Transpose::untranspose) with AVX2.
@@ -60,7 +60,7 @@ pub unsafe fn transpose_avx2<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1
 #[inline]
 pub unsafe fn untranspose_avx2<T: FastLanes>(input: &[T; 1024], output: &mut [T; 1024]) {
     // SAFETY: the caller guarantees AVX2.
-    unsafe { avx2::<T, false>(input, output) }
+    unsafe { avx2::<T, false>(input, crate::as_uninit_array_mut(output)) }
 }
 
 /// Transpose with SSE2, or untranspose if `FORWARD` is false.
@@ -70,7 +70,7 @@ pub unsafe fn untranspose_avx2<T: FastLanes>(input: &[T; 1024], output: &mut [T;
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn sse2<T: FastLanes, const FORWARD: bool>(
     input: &[T; 1024],
-    output: &mut [T; 1024],
+    output: &mut [core::mem::MaybeUninit<T>; 1024],
 ) {
     let (input, output) = (input.as_ptr(), output.as_mut_ptr());
 
@@ -94,7 +94,7 @@ pub(super) unsafe fn sse2<T: FastLanes, const FORWARD: bool>(
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn avx2<T: FastLanes, const FORWARD: bool>(
     input: &[T; 1024],
-    output: &mut [T; 1024],
+    output: &mut [core::mem::MaybeUninit<T>; 1024],
 ) {
     let (input, output) = (input.as_ptr(), output.as_mut_ptr());
 
